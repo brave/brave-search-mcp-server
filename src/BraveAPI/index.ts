@@ -1,5 +1,9 @@
 import type { Endpoints } from './types.js';
 import { BASE_URL, buildErrorMessage, mergeRequestHeaders } from './request.js';
+import config from '../config.js';
+import { parseRetryAfterMs, waitForRateLimit } from '../utils.js';
+
+const MAX_429_RETRIES = 3;
 
 const typeToPathMap: Record<keyof Endpoints, string> = {
   images: '/res/v1/images/search',
@@ -37,8 +41,6 @@ async function issueRequest<T extends keyof Endpoints>(
   parameters: Endpoints[T]['params'],
   requestHeaders: Endpoints[T]['requestHeaders'] = {} as Endpoints[T]['requestHeaders']
 ): Promise<Endpoints[T]['response']> {
-  // TODO (Sampson): Add rate-limit logic supporting self-throttling and n-keys
-
   // Determine URL, and setup parameters
   const url = new URL(`${BASE_URL}${typeToPathMap[endpoint]}`);
   const queryParams = new URLSearchParams();
@@ -98,20 +100,36 @@ async function issueRequest<T extends keyof Endpoints>(
 
   // Issue Request
   const urlWithParams = url.toString() + '?' + queryParams.toString();
-  const response = await fetch(urlWithParams, {
-    headers: mergeRequestHeaders(requestHeaders),
-  });
+  const headers = mergeRequestHeaders(requestHeaders);
 
-  // Handle Error
-  if (!response.ok) {
-    // TODO (Sampson): Setup proper error handling, updating state, etc.
-    throw new Error(await buildErrorMessage(response));
+  const intervalMs = config.ready ? config.minRequestIntervalMs : 0;
+  let lastError = 'Request failed';
+
+  for (let attempt = 0; attempt <= MAX_429_RETRIES; attempt++) {
+    await waitForRateLimit(intervalMs);
+
+    const response = await fetch(urlWithParams, { headers });
+
+    if (response.ok) {
+      return (await response.json()) as Endpoints[T]['response'];
+    }
+
+    lastError = await buildErrorMessage(response);
+
+    if (response.status !== 429 || attempt === MAX_429_RETRIES) {
+      throw new Error(lastError);
+    }
+
+    const retryAfterMs = parseRetryAfterMs(
+      response.headers.get('retry-after'),
+      Math.max(intervalMs, 1000)
+    );
+    if (retryAfterMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, retryAfterMs));
+    }
   }
 
-  // Return Response
-  const responseBody = await response.json();
-
-  return responseBody as Endpoints[T]['response'];
+  throw new Error(lastError);
 }
 
 export default {
