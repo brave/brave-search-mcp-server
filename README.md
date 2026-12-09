@@ -243,6 +243,8 @@ The server supports the following environment variables:
 - `BRAVE_MCP_DISABLED_TOOLS`: When used, specifies a space-separated blacklist for supported tools
 - `BRAVE_MCP_STATELESS`: HTTP stateless mode (default: "false"). Must be "true" on Amazon Bedrock AgentCore, which sends its own `Mcp-Session-Id` with every request.
 
+In stateful HTTP mode, sessions expire after 30 minutes idle, checked once per minute. A session is idle only when it has no open HTTP responses, including SSE streams. A request using an expired session ID gets HTTP `404`; the client can then initialize a new session.
+
 ### Command Line Options
 
 ```bash
