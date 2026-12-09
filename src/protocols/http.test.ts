@@ -220,24 +220,22 @@ describe('http Host validation (opt-in)', () => {
   });
 });
 
+const webSearchResponse = {
+  type: 'search',
+  web: {
+    results: [
+      {
+        url: 'https://search.brave.com/',
+        title: 'Brave Search',
+        description: 'A privacy-focused search engine.',
+        extra_snippets: [],
+      },
+    ],
+  },
+};
+
 const stubBraveApi = () =>
-  stubFetch((url) => {
-    if (url.pathname === '/res/v1/web/search') {
-      return {
-        type: 'search',
-        web: {
-          results: [
-            {
-              url: 'https://search.brave.com/',
-              title: 'Brave Search',
-              description: 'A privacy-focused search engine.',
-              extra_snippets: [],
-            },
-          ],
-        },
-      };
-    }
-  });
+  stubFetch((url) => (url.pathname === '/res/v1/web/search' ? webSearchResponse : undefined));
 
 describe('http stateless mode (Amazon Bedrock AgentCore contract)', () => {
   let server: Server;
@@ -395,6 +393,136 @@ describe('http stateful sessions (default)', () => {
       'terminated sessions should not reach an SDK transport'
     );
   });
+});
+
+const IDLE_MS = 30 * 60_000;
+const SWEEP_MS = 60_000;
+
+// Wait for server-side 'close' before advancing the idle clock; consuming the
+// response on the client is not how the server records the end of activity.
+const nextResponseClosed = (server: Server) =>
+  new Promise<void>((resolve) => {
+    server.once('request', (_req, res) => res.once('close', resolve));
+  });
+
+const initializeStatefulSession = async (server: Server, baseUrl: string) => {
+  // Use a raw initialize POST: after initialized, the SDK client tries to open
+  // a standalone GET SSE stream that would keep the session active.
+  // https://github.com/modelcontextprotocol/typescript-sdk/blob/3b73021a0a2272c0c04c3917bcdb03398b3ec63f/src/client/streamableHttp.ts#L600-L608
+  const responseClosed = nextResponseClosed(server);
+  const res = await fetch(`${baseUrl}/mcp`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: initializeParams }),
+  });
+  const sessionId = res.headers.get('mcp-session-id');
+  const body = await readJsonRpc(res);
+  await responseClosed;
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.ok(sessionId);
+  const protocolVersion: unknown = body.result.protocolVersion;
+  assert.ok(typeof protocolVersion === 'string');
+  return {
+    'mcp-session-id': sessionId,
+    'mcp-protocol-version': protocolVersion,
+  };
+};
+
+it('closes and evicts an abandoned stateful session after 30 minutes idle', async (t) => {
+  // Advance the clock and sweep interval without mocking HTTP I/O timeouts.
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+
+  const { server, port, baseUrl } = await listen();
+  t.after(() => shutdown(server));
+  const close = t.mock.method(StreamableHTTPServerTransport.prototype, 'close');
+  const headers = await initializeStatefulSession(server, baseUrl);
+  const sessionId = headers['mcp-session-id'];
+  const closed = () =>
+    close.mock.calls.some(
+      ({ this: transport }) =>
+        transport instanceof StreamableHTTPServerTransport && transport.sessionId === sessionId
+    );
+
+  t.mock.timers.tick(IDLE_MS - 1);
+  assert.equal(closed(), false, 'the session should not close before 30 minutes');
+
+  // Allow one full sweep past the idle threshold, as in the pinned SDK example:
+  // https://github.com/modelcontextprotocol/typescript-sdk/blob/3b73021a0a2272c0c04c3917bcdb03398b3ec63f/src/examples/server/simpleStreamableHttp.ts#L692-L716
+  t.mock.timers.tick(SWEEP_MS + 1);
+  const closedWithoutRequest = closed();
+
+  // A stale request must not reach the SDK. It can return 404 from a closed
+  // transport too, so checking the status alone would not prove eviction.
+  const handleRequest = t.mock.method(StreamableHTTPServerTransport.prototype, 'handleRequest');
+  const stale = await rawRequest(port, headers);
+  assert.equal(stale.status, 404, 'an abandoned session ID should expire without DELETE');
+  assert.equal(closedWithoutRequest, true, 'the transport should close without another request');
+  assert.equal(handleRequest.mock.callCount(), 0, 'an expired session should not reach the SDK');
+});
+
+it('keeps stateful sessions active while a GET stream or tool response is open', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+
+  const { server, port, baseUrl } = await listen();
+  const upstream = new TransformStream<Uint8Array>();
+  const writer = upstream.writable.getWriter();
+  const restoreFetch = stubFetch((url) =>
+    url.pathname === '/res/v1/web/search' ? new Response(upstream.readable) : undefined
+  );
+  t.after(async () => {
+    restoreFetch();
+    await writer.abort().catch(() => {});
+    await shutdown(server);
+  });
+  const close = t.mock.method(StreamableHTTPServerTransport.prototype, 'close');
+  const headers = await initializeStatefulSession(server, baseUrl);
+  const url = `${baseUrl}/mcp`;
+
+  const streamClosed = nextResponseClosed(server);
+  const stream = await fetch(url, { headers: { ...headers, accept: 'text/event-stream' } });
+  assert.equal(stream.status, 200);
+  assert.equal(stream.headers.get('content-type'), 'text/event-stream');
+
+  t.mock.timers.tick(IDLE_MS + SWEEP_MS);
+  assert.equal((await rawRequest(port, headers)).status, 200, 'the GET stream keeps it active');
+
+  // Hold the upstream body open, then disconnect the GET stream so only the
+  // in-flight tool response can keep the session alive.
+  const callClosed = nextResponseClosed(server);
+  const call = await fetch(url, {
+    method: 'POST',
+    headers: {
+      ...headers,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: webSearchToolName, arguments: { query: 'brave browser' } },
+    }),
+  });
+  assert.equal(call.status, 200);
+  await stream.body?.cancel();
+  await streamClosed;
+
+  t.mock.timers.tick(IDLE_MS + SWEEP_MS);
+  assert.equal(close.mock.callCount(), 0, 'the pending tool call keeps the session active');
+
+  await writer.write(new TextEncoder().encode(JSON.stringify(webSearchResponse)));
+  await writer.close();
+  const result = await readJsonRpc(call);
+  assert.equal(result.result.isError ?? false, false, JSON.stringify(result));
+  await callClosed;
+
+  t.mock.timers.tick(IDLE_MS - 1);
+  assert.equal(close.mock.callCount(), 0, 'the idle window starts when the last response closes');
+  t.mock.timers.tick(SWEEP_MS + 1);
+  assert.equal((await rawRequest(port, headers)).status, 404, 'the session expires once idle');
 });
 
 const entrypoint = fileURLToPath(new URL('../index.ts', import.meta.url));
