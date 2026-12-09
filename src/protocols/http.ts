@@ -20,12 +20,16 @@ const transports = new Map<string, StreamableHTTPServerTransport>();
 const isListToolsRequest = (value: unknown): value is ListToolsRequest =>
   ListToolsRequestSchema.safeParse(value).success;
 
-const getTransport = async (request: Request): Promise<StreamableHTTPServerTransport> => {
-  // Check for an existing session
-  const sessionId = request.headers['mcp-session-id'] as string;
+const getTransport = async (
+  request: Request
+): Promise<StreamableHTTPServerTransport | undefined> => {
+  const sessionId = request.get('mcp-session-id');
 
-  if (sessionId && transports.has(sessionId)) {
-    return transports.get(sessionId)!;
+  // AgentCore can forward a session ID even in stateless mode. Look up IDs
+  // only in stateful mode, where this server issued them.
+  // https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-mcp-protocol-contract.html
+  if (sessionId && !config.stateless) {
+    return transports.get(sessionId);
   }
 
   // We have a special case where we'll permit ListToolsRequest w/o a session ID
@@ -53,6 +57,9 @@ const getTransport = async (request: Request): Promise<StreamableHTTPServerTrans
       onsessioninitialized: (sessionId) => {
         transports.set(sessionId, transport);
       },
+      onsessionclosed: (sessionId) => {
+        transports.delete(sessionId);
+      },
     });
   }
 
@@ -77,6 +84,19 @@ const createApp = () => {
   app.all('/mcp', async (req: Request, res: Response) => {
     try {
       const transport = await getTransport(req);
+      if (!transport) {
+        // MCP Streamable HTTP session management:
+        // https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management
+        // "The server MAY terminate the session at any time, after which it MUST
+        // respond to requests containing that session ID with HTTP 404 Not Found."
+        res.status(404).json({
+          id: null,
+          jsonrpc: '2.0',
+          error: { code: -32001, message: 'Session not found' },
+        });
+        return;
+      }
+
       await transport.handleRequest(req, res, req.body);
     } catch (error) {
       console.error(error);

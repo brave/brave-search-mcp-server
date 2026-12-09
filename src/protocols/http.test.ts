@@ -6,6 +6,7 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import config from '../config.js';
 import { agentCoreRpc, initializeParams, readJsonRpc } from '../testUtils/agentCore.js';
 import { expectedToolNames, stubFetch, toolNames } from '../testUtils/mcpTestHarness.js';
@@ -350,6 +351,49 @@ describe('http stateful sessions (default)', () => {
 
     assert.equal(res.status, 200, JSON.stringify(body));
     assert.deepEqual(toolNames(body.result.tools), expectedToolNames);
+  });
+
+  it('evicts a stateful session after DELETE', async (t) => {
+    const url = new URL(`${baseUrl}/mcp`);
+    const sessionTransport = new StreamableHTTPClientTransport(url);
+    const sessionClient = new Client({ name: 'session-lifecycle-test', version: '0.0.0' });
+    t.after(() => sessionClient.close());
+    await sessionClient.connect(sessionTransport);
+
+    const { sessionId, protocolVersion } = sessionTransport;
+    assert.ok(sessionId);
+    assert.ok(protocolVersion);
+    const { tools } = await sessionClient.listTools();
+    assert.deepEqual(toolNames(tools), expectedToolNames);
+
+    const headers = {
+      accept: 'application/json, text/event-stream',
+      'mcp-session-id': sessionId,
+      'mcp-protocol-version': protocolVersion,
+    };
+    const terminated = await fetch(url, { method: 'DELETE', headers });
+    assert.equal(terminated.status, 200, await terminated.text());
+
+    // A closed SDK transport also returns 404:
+    // https://github.com/modelcontextprotocol/typescript-sdk/blob/3b73021a0a2272c0c04c3917bcdb03398b3ec63f/src/server/webStandardStreamableHttp.ts#L381-L384
+    // Check dispatch as well as status to distinguish eviction from merely
+    // closing a transport that the app still holds.
+    const handleRequest = t.mock.method(StreamableHTTPServerTransport.prototype, 'handleRequest');
+    const stale = await fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+
+    assert.equal(stale.status, 404, await stale.text());
+    const staleDispatches = handleRequest.mock.calls.filter(
+      ({ arguments: [req] }) => req.method === 'POST' && req.headers['mcp-session-id'] === sessionId
+    );
+    assert.equal(
+      staleDispatches.length,
+      0,
+      'terminated sessions should not reach an SDK transport'
+    );
   });
 });
 
