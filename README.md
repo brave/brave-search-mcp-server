@@ -491,6 +491,7 @@ npm run inspector:http
 
 - `npm run serve:http`: Build, then serve over HTTP at `http://127.0.0.1:8080/mcp`
 - `npm run inspector`: Launch an instance of MCP Inspector
+- `npm run inspector:stdio`: Launch MCP Inspector in STDIO mode
 - `npm run inspector:http`: Launch MCP Inspector against `http://127.0.0.1:8080/mcp`
 
 ### Docker Compose
