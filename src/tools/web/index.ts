@@ -57,7 +57,9 @@ export const execute = async (params: QueryParams) => {
     });
   }
 
-  if (!web || !Array.isArray(web.results) || web.results.length < 1) {
+  // `result_filter` can leave out the web section, so this is only an error when
+  // none of the sections has results.
+  if (![web, faq, discussions, news, videos].some((section) => section?.results?.length)) {
     response.isError = true;
     response.content.push({
       type: 'text' as const,
@@ -68,11 +70,13 @@ export const execute = async (params: QueryParams) => {
   }
 
   // TODO (Sampson): The following is unnecessarily repetitive.
-  for (const entry of formatWebResults(web)) {
-    response.content.push({
-      type: 'text' as const,
-      text: stringify(entry),
-    });
+  if (web && web.results?.length > 0) {
+    for (const entry of formatWebResults(web)) {
+      response.content.push({
+        type: 'text' as const,
+        text: stringify(entry),
+      });
+    }
   }
 
   if (faq && faq.results?.length > 0) {
