@@ -1,5 +1,23 @@
 import type { Endpoints } from './types.js';
-import { BASE_URL, buildErrorMessage, mergeRequestHeaders } from './request.js';
+import {
+  BASE_URL,
+  DEFAULT_MAX_ERROR_BYTES,
+  DEFAULT_MAX_RESPONSE_BYTES,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  buildErrorMessage,
+  createRequestSignal,
+  mergeRequestHeaders,
+  readResponseTextWithLimit,
+} from './request.js';
+
+export type IssueRequestOptions = {
+  /** Request timeout in milliseconds covering headers and body. Defaults to 30s. */
+  timeoutMs?: number;
+  /** Optional caller cancellation signal, combined with the request timeout. */
+  signal?: AbortSignal;
+  /** Maximum decoded response body size in bytes. Defaults to 10 MiB. */
+  maxResponseBytes?: number;
+};
 
 const typeToPathMap: Record<keyof Endpoints, string> = {
   images: '/res/v1/images/search',
@@ -32,12 +50,26 @@ const normalizeGoggle = (value: unknown): string | null => {
   return trimmed;
 };
 
+function formatTimeoutDuration(timeoutMs: number): string {
+  return timeoutMs < 1_000 ? `${timeoutMs}ms` : `${Math.round(timeoutMs / 1_000)} seconds`;
+}
+
 async function issueRequest<T extends keyof Endpoints>(
   endpoint: T,
   parameters: Endpoints[T]['params'],
-  requestHeaders: Endpoints[T]['requestHeaders'] = {} as Endpoints[T]['requestHeaders']
+  requestHeaders: Endpoints[T]['requestHeaders'] = {} as Endpoints[T]['requestHeaders'],
+  options: IssueRequestOptions = {}
 ): Promise<Endpoints[T]['response']> {
   // TODO (Sampson): Add rate-limit logic supporting self-throttling and n-keys
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+
+  if (!Number.isFinite(maxResponseBytes) || maxResponseBytes < 0) {
+    throw new RangeError(
+      `maxResponseBytes must be a non-negative finite number, received ${maxResponseBytes}`
+    );
+  }
 
   // Determine URL, and setup parameters
   const url = new URL(`${BASE_URL}${typeToPathMap[endpoint]}`);
@@ -96,22 +128,39 @@ async function issueRequest<T extends keyof Endpoints>(
     }
   }
 
-  // Issue Request
+  // Issue Request with combined timeout and caller abort signal
   const urlWithParams = url.toString() + '?' + queryParams.toString();
-  const response = await fetch(urlWithParams, {
-    headers: mergeRequestHeaders(requestHeaders),
-  });
+  const { signal, didTimeout, cleanup } = createRequestSignal(timeoutMs, options.signal);
 
-  // Handle Error
-  if (!response.ok) {
-    // TODO (Sampson): Setup proper error handling, updating state, etc.
-    throw new Error(await buildErrorMessage(response));
+  try {
+    const response = await fetch(urlWithParams, {
+      headers: mergeRequestHeaders(requestHeaders),
+      signal,
+    });
+
+    // Handle Error
+    if (!response.ok) {
+      // TODO (Sampson): Setup proper error handling, updating state, etc.
+      const maxErrorBytes = Math.min(maxResponseBytes, DEFAULT_MAX_ERROR_BYTES);
+      throw new Error(await buildErrorMessage(response, { maxBytes: maxErrorBytes, signal }));
+    }
+
+    // Return Response with bounded body read
+    const bodyText = await readResponseTextWithLimit(response, maxResponseBytes, signal);
+    const responseBody = JSON.parse(bodyText);
+
+    return responseBody as Endpoints[T]['response'];
+  } catch (error) {
+    if (didTimeout()) {
+      throw new Error(`Brave API request timed out after ${formatTimeoutDuration(timeoutMs)}`);
+    }
+    if (options.signal?.aborted) {
+      throw new Error('Brave API request was cancelled');
+    }
+    throw error;
+  } finally {
+    cleanup();
   }
-
-  // Return Response
-  const responseBody = await response.json();
-
-  return responseBody as Endpoints[T]['response'];
 }
 
 export default {

@@ -35,8 +35,8 @@ export const description = `
         - "According to [BBC News](https://www.bbc.com/news/world-europe-65910000), the UK government has announced a new policy to support renewable energy".
 `.trim();
 
-export const execute = async (params: QueryParams) => {
-  const response = await API.issueRequest<'news'>('news', params);
+export const execute = async (params: QueryParams, extra?: { signal?: AbortSignal }) => {
+  const response = await API.issueRequest<'news'>('news', params, {}, { signal: extra?.signal });
 
   return {
     content: response.results.map((newsResult) => {

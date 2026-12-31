@@ -34,11 +34,11 @@ export const description = `
     Requirements: Must first perform a web search using brave_web_search with summary=true parameter. Requires a Pro AI subscription to access the summarizer functionality.
 `.trim();
 
-export const execute = async (params: SummarizerQueryParams) => {
+export const execute = async (params: SummarizerQueryParams, extra?: { signal?: AbortSignal }) => {
   const response: CallToolResult = { content: [], isError: false };
 
   try {
-    const { summary } = await pollForSummary(params);
+    const { summary } = await pollForSummary(params, extra?.signal);
 
     if (!summary || summary.length === 0) {
       response.isError = true;
@@ -78,18 +78,26 @@ export const register = (mcpServer: McpServer) => {
 
 const pollForSummary = async (
   params: SummarizerQueryParams,
+  signal?: AbortSignal,
   pollInterval: number = 50,
   attempts: number = 20
 ): Promise<SummarizerSearchApiResponse> => {
   let result: SummarizerSearchApiResponse | null = null;
 
   while (!result && attempts > 0) {
+    if (signal?.aborted) {
+      throw new Error('Brave API request was cancelled');
+    }
+
     try {
-      const response = await API.issueRequest<'summarizer'>('summarizer', params);
+      const response = await API.issueRequest<'summarizer'>('summarizer', params, {}, { signal });
       if (response.status === 'complete') {
         result = response;
       }
     } catch {
+      if (signal?.aborted) {
+        throw new Error('Brave API request was cancelled');
+      }
       await new Promise((resolve) => setTimeout(resolve, pollInterval));
     }
 

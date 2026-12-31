@@ -35,11 +35,13 @@ export const description = `
     When relaying results in markdown-supporting environments, cite the source URLs from the "sources" map.
 `.trim();
 
-export const execute = async (params: QueryParams) => {
+export const execute = async (params: QueryParams, extra?: { signal?: AbortSignal }) => {
   const parsedParams = RequestParamsSchema.parse(params);
   const parsedHeaders = RequestHeadersSchema.parse(params);
 
-  const response = await API.issueRequest<'llmContext'>('llmContext', parsedParams, parsedHeaders);
+  const response = await API.issueRequest<'llmContext'>('llmContext', parsedParams, parsedHeaders, {
+    signal: extra?.signal,
+  });
   const { success, data, error } = LlmContextSearchApiResponseSchema.safeParse(response);
   const payload = success ? data : z.treeifyError(error);
 

@@ -22,8 +22,13 @@ export const description = `
     Performs an image search using the Brave Search API. Helpful for when you need pictures of people, places, things, graphic design ideas, art inspiration, and more. When relaying results in a markdown environment, it may be helpful to include images in the results (e.g., ![image.title](image.properties.url)).
 `;
 
-export const execute = async (params: QueryParams) => {
-  const response = await API.issueRequest<'images'>('images', params);
+export const execute = async (params: QueryParams, extra?: { signal?: AbortSignal }) => {
+  const response = await API.issueRequest<'images'>(
+    'images',
+    params,
+    {},
+    { signal: extra?.signal }
+  );
   const items = response.results.map(simplifySchemaForLLM).filter((o) => o !== null);
 
   const structuredContent = OutputSchema.safeParse({

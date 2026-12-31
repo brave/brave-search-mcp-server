@@ -26,8 +26,13 @@ export const description = `
     Returns a JSON list of video-related results with title, url, description, duration, and thumbnail_url.
 `.trim();
 
-export const execute = async (params: QueryParams) => {
-  const response = await API.issueRequest<'videos'>('videos', params);
+export const execute = async (params: QueryParams, extra?: { signal?: AbortSignal }) => {
+  const response = await API.issueRequest<'videos'>(
+    'videos',
+    params,
+    {},
+    { signal: extra?.signal }
+  );
 
   return {
     content: response.results.map(({ url, title, description, video, thumbnail }) => {

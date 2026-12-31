@@ -33,7 +33,7 @@ export async function streamChatCompletion(
     });
 
     if (!response.ok) {
-      throw new Error(await buildErrorMessage(response));
+      throw new Error(await buildErrorMessage(response, { signal }));
     }
 
     return await readChatCompletionStream(response);

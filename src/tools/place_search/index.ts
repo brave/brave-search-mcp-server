@@ -38,14 +38,15 @@ export const description = `
         - 'count' caps results (max 50, default 20). 'radius' (meters) biases toward closer results; it does NOT hard-limit the search area.
 `.trim();
 
-export const execute = async (params: QueryParams) => {
+export const execute = async (params: QueryParams, extra?: { signal?: AbortSignal }) => {
   const parsedParams = RequestParamsSchema.parse(params);
   const parsedHeaders = RequestHeadersSchema.parse(params);
 
   const response = await API.issueRequest<'placeSearch'>(
     'placeSearch',
     parsedParams,
-    parsedHeaders
+    parsedHeaders,
+    { signal: extra?.signal }
   );
 
   return {

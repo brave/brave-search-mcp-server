@@ -36,12 +36,17 @@ export const description = `
 `.trim();
 
 // Access to Local API is available through the Pro plans.
-export const execute = async (params: WebQueryParams) => {
+export const execute = async (params: WebQueryParams, extra?: { signal?: AbortSignal }) => {
   // Make sure both 'web' and 'locations' are in the result_filter
   params = { ...params, result_filter: [...(params.result_filter || []), 'web', 'locations'] };
 
   // Starts with a web search to retrieve potential location IDs
-  const { locations, web: web_fallback } = await API.issueRequest<'web'>('web', params);
+  const { locations, web: web_fallback } = await API.issueRequest<'web'>(
+    'web',
+    params,
+    {},
+    { signal: extra?.signal }
+  );
 
   // We can send up to 20 location IDs at a time to the Local API
   // TODO (Sampson): Add support for multiple requests
@@ -66,9 +71,12 @@ export const execute = async (params: WebQueryParams) => {
   }
 
   // Fetch AI-generated descriptions
-  const descriptions = await API.issueRequest<'localDescriptions'>('localDescriptions', {
-    ids: locationIDs,
-  });
+  const descriptions = await API.issueRequest<'localDescriptions'>(
+    'localDescriptions',
+    { ids: locationIDs },
+    {},
+    { signal: extra?.signal }
+  );
 
   return {
     content: formatLocalResults(locations.results, descriptions.results).map((formattedPOI) => ({
